@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NFC + Selfie Attendance Kiosk</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #121212;
+      color: #ffffff;
+      text-align: center;
+      padding: 20px;
+      margin: 0;
+    }
+    .card {
+      max-width: 420px;
+      margin: auto;
+      background: #1e1e1e;
+      padding: 20px;
+      border-radius: 14px;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.4);
+    }
+    video {
+      width: 100%;
+      border-radius: 10px;
+      background: #000;
+      transform: scaleX(-1); /* Mirror view for selfie */
+    }
+    canvas {
+      display: none;
+    }
+    select, button {
+      width: 100%;
+      padding: 12px;
+      margin-top: 12px;
+      font-size: 16px;
+      border-radius: 8px;
+      border: none;
+    }
+    select {
+      background: #2c2c2c;
+      color: #fff;
+    }
+    button {
+      background: #00a884;
+      color: #fff;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button:disabled {
+      background: #555;
+    }
+    #status {
+      margin-top: 15px;
+      padding: 12px;
+      border-radius: 8px;
+      background: #2a2a2a;
+      font-size: 14px;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>NFC + Selfie Attendance</h2>
+
+    <label for="punchType">Punch Mode:</label>
+    <select id="punchType">
+      <option value="IN">Check-In (IN)</option>
+      <option value="OUT">Check-Out (OUT)</option>
+    </select>
+
+    <div style="margin-top: 14px;">
+      <video id="video" autoplay playsinline></video>
+      <canvas id="canvas"></canvas>
+    </div>
+
+    <button id="startBtn" onclick="startKiosk()">Start Camera & NFC Scan</button>
+
+    <div id="status">Status: Ready to start</div>
+  </div>
+
+  <script>
+    // Apna Google Apps Script Web App URL yahan paste karein
+    const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwGE4htFJHgr7jQEZ_OWK_mMf7rTHbAW02Y0peTk8Ir_6wbThIKvj__W1VHhDtywz_eIg/exec";
+
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const statusEl = document.getElementById("status");
+    const startBtn = document.getElementById("startBtn");
+
+    let isProcessing = false;
+    let lastScanTime = 0;
+
+    function setStatus(msg) {
+      statusEl.innerText = "Status: " + msg;
+    }
+
+    async function startCamera() {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user" },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+    }
+
+    function captureSelfieBase64() {
+      canvas.width = video.videoWidth || 640;
+      canvas.height = video.videoHeight || 480;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      // Size kam rakhne ke liye JPEG quality 0.6
+      return canvas.toDataURL("image/jpeg", 0.6);
+    }
+
+    async function sendAttendance(nfcId) {
+      const punchType = document.getElementById("punchType").value;
+      setStatus("Card detected (" + nfcId + "). Capturing selfie...");
+
+      const photoBase64 = captureSelfieBase64();
+      setStatus("Uploading attendance for " + nfcId + "...");
+
+      const payload = {
+        nfcId: nfcId,
+        punchType: punchType,
+        photoBase64: photoBase64
+      };
+
+      const res = await fetch(APPS_SCRIPT_URL, {
+        method: "POST",
+        mode: "no-cors",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+
+      setStatus("Saved! (" + nfcId + " - " + punchType + "). Ready for next scan.");
+    }
+
+    async function startNfcScan() {
+      if (!("NDEFReader" in window)) {
+        setStatus("Web NFC not supported on this browser. Use Android Chrome over HTTPS.");
+        return;
+      }
+
+      const ndef = new NDEFReader();
+      await ndef.scan();
+      setStatus("Camera ON. Tap NFC card on back of phone...");
+
+      ndef.onreading = async (event) => {
+        const now = Date.now();
+        // 3 second cooldown taaki galti se double scan na ho
+        if (isProcessing || (now - lastScanTime < 3000)) return;
+
+        isProcessing = true;
+        lastScanTime = now;
+
+        try {
+          const serialNumber = event.serialNumber || "UNKNOWN_TAG";
+          await sendAttendance(serialNumber);
+        } catch (err) {
+          setStatus("Error: " + err.message);
+        } finally {
+          isProcessing = false;
+        }
+      };
+
+      ndef.onreadingerror = () => {
+        setStatus("Could not read NFC tag. Try tapping again.");
+      };
+    }
+
+    async function startKiosk() {
+      if (!APPS_SCRIPT_URL || APPS_SCRIPT_URL.includes("PASTE_YOUR")) {
+        setStatus("Please set APPS_SCRIPT_URL in the code first.");
+        return;
+      }
+
+      startBtn.disabled = true;
+      try {
+        setStatus("Starting front camera...");
+        await startCamera();
+        await startNfcScan();
+      } catch (err) {
+        setStatus("Permission/Setup Error: " + err.message);
+        startBtn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>
